@@ -1,0 +1,16 @@
+# Ignore Python virtual environments
+*venv*/
+__pycache__/
+*.pyc
+
+# Ignore massive Machine Learning models
+*.gguf
+TrainingLab/*.gguf
+
+# Ignore SQLite and Vector Memory databases
+*.db
+*.db-journal
+chroma_db/
+
+# Ignore environment variables
+.env

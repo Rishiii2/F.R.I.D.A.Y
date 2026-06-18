@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>F.R.I.D.A.Y - Terminal 3.0</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.1/socket.io.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+</head>
+<body>
+    
+    <div class="app-layout">
+        <!-- Sidebar for Memory (Chats) -->
+        <div class="sidebar">
+            <button id="new-chat-btn" class="new-chat-btn">+ NEW PROTOCOL</button>
+            <div class="chat-list" id="chat-list">
+                <!-- Chats will be populated here -->
+            </div>
+        </div>
+
+        <div class="hud-container">
+            <!-- Header -->
+            <header class="hud-header">
+                <div class="status-indicator">
+                    <div class="pulse-ring"></div>
+                    <span>SYS.ONLINE | MEMORY ACTIVE</span>
+                </div>
+                <h1>F.R.I.D.A.Y <span class="version">v3.0 Omni-Agent</span></h1>
+            </header>
+
+            <!-- Main Chat Area -->
+            <div class="chat-container" id="chat-container">
+                <div class="message system">
+                    <div class="avatar">F</div>
+                    <div class="content">
+                        <p>Good day. My neural pathways are upgraded. Semantic memory is online. How may I assist you?</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- System Status Bar -->
+            <div class="status-bar" id="status-bar">
+                <span id="status-text">Idle</span>
+                <div class="loading-bar" id="loading-bar" style="display: none;"></div>
+                <button id="stop-btn" class="stop-btn" style="display: none;">🛑 INTERRUPT</button>
+            </div>
+
+            <!-- Input Area -->
+            <div class="input-container">
+                <textarea id="user-input" placeholder="Enter command protocol..." rows="1"></textarea>
+                <button id="send-btn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Permission Modal Overlay -->
+    <div class="modal-overlay" id="permission-modal">
+        <div class="modal-content glass">
+            <div class="modal-header">
+                <span class="warning-icon">⚠️</span>
+                <h2>AUTHORIZATION REQUIRED</h2>
+            </div>
+            <p id="modal-action-type" class="action-type">ACTION TYPE</p>
+            <div class="modal-details" id="modal-details">
+                Details here...
+            </div>
+            <div class="modal-actions">
+                <button class="btn deny" onclick="sendPermissionResponse(false)">DENY</button>
+                <button class="btn allow" onclick="sendPermissionResponse(true)">AUTHORIZE</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        let currentChatId = null;
+        let currentStreamMessageElement = null;
+        let currentStreamRawText = "";
+
+        const chatContainer = document.getElementById('chat-container');
+        const userInput = document.getElementById('user-input');
+        const sendBtn = document.getElementById('send-btn');
+        const stopBtn = document.getElementById('stop-btn');
+        const statusBar = document.getElementById('status-text');
+        const loadingBar = document.getElementById('loading-bar');
+        const modal = document.getElementById('permission-modal');
+        const chatList = document.getElementById('chat-list');
+
+        // Connect
+        socket.on('connect', () => {
+            console.log('Connected to F.R.I.D.A.Y 3.0 core.');
+            loadChats();
+        });
+
+        // Chat Management
+        async function loadChats() {
+            const res = await fetch('/api/chats');
+            const chats = await res.json();
+            chatList.innerHTML = '';
+            chats.forEach(chat => {
+                const div = document.createElement('div');
+                div.className = 'chat-item';
+                div.innerText = chat.title || 'Conversation';
+                div.onclick = () => loadChatHistory(chat.id);
+                if(chat.id === currentChatId) div.classList.add('active');
+                chatList.appendChild(div);
+            });
+            if (!currentChatId && chats.length > 0) {
+                loadChatHistory(chats[0].id);
+            } else if (!currentChatId) {
+                createNewChat();
+            }
+        }
+
+        async function createNewChat() {
+            const res = await fetch('/api/chats', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({title: "New Protocol"})
+            });
+            const data = await res.json();
+            currentChatId = data.chat_id;
+            chatContainer.innerHTML = '';
+            loadChats();
+        }
+
+        async function loadChatHistory(chatId) {
+            currentChatId = chatId;
+            chatContainer.innerHTML = '';
+            loadChats(); // Refresh active state
+            const res = await fetch(`/api/chats/${chatId}/messages`);
+            const messages = await res.json();
+            messages.forEach(msg => {
+                if (msg.role === 'user' || msg.role === 'assistant') {
+                    // if it's a tool call dict, skip or show as internal thought
+                    if(msg.content.startsWith('{') || msg.content.startsWith('[')) return;
+                    appendMessage(msg.role === 'user' ? 'You' : 'F.R.I.D.A.Y', msg.content, msg.role === 'user' ? 'user' : 'system', true);
+                }
+            });
+        }
+
+        document.getElementById('new-chat-btn').onclick = createNewChat;
+
+        // Streaming
+        socket.on('stream_start', (data) => {
+            if(data.chat_id !== currentChatId) return;
+            currentStreamRawText = "";
+            currentStreamMessageElement = appendMessage('F.R.I.D.A.Y', "", 'system', false);
+            stopBtn.style.display = 'block';
+        });
+
+        socket.on('stream_chunk', (data) => {
+            if(data.chat_id !== currentChatId) return;
+            currentStreamRawText += data.word;
+            currentStreamMessageElement.innerHTML = marked.parse(currentStreamRawText);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        });
+
+        socket.on('stream_end', (data) => {
+            stopBtn.style.display = 'none';
+        });
+
+        // Status
+        socket.on('system_status', (data) => {
+            statusBar.innerText = data.message;
+            if (data.idle) {
+                loadingBar.style.display = 'none';
+                statusBar.classList.remove('active', 'error');
+            } else if (data.error) {
+                loadingBar.style.display = 'none';
+                statusBar.classList.add('error');
+                statusBar.classList.remove('active');
+            } else {
+                loadingBar.style.display = 'block';
+                statusBar.classList.add('active');
+                statusBar.classList.remove('error');
+            }
+        });
+
+        // Permissions
+        socket.on('permission_requested', (data) => {
+            document.getElementById('modal-action-type').innerText = data.action;
+            document.getElementById('modal-details').innerText = data.details;
+            modal.style.display = 'flex';
+        });
+
+        function sendPermissionResponse(approved) {
+            modal.style.display = 'none';
+            socket.emit('permission_response', { approved: approved });
+        }
+
+        // Interrupt
+        stopBtn.addEventListener('click', () => {
+            if(currentChatId) {
+                socket.emit('stop_generation', { chat_id: currentChatId });
+                stopBtn.style.display = 'none';
+                currentStreamRawText += " *[INTERRUPTED BY USER]*";
+                if(currentStreamMessageElement) {
+                    currentStreamMessageElement.innerHTML = marked.parse(currentStreamRawText);
+                }
+            }
+        });
+
+        // Send
+        function sendMessage() {
+            const text = userInput.value.trim();
+            if (!text || !currentChatId) return;
+            
+            appendMessage('You', text, 'user', false);
+            socket.emit('send_message', { text: text, chat_id: currentChatId });
+            userInput.value = '';
+            userInput.style.height = 'auto';
+        }
+
+        sendBtn.addEventListener('click', sendMessage);
+        userInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        function appendMessage(sender, content, type, isMarkdown) {
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `message ${type}`;
+            
+            const avatar = document.createElement('div');
+            avatar.className = 'avatar';
+            avatar.innerText = sender === 'You' ? 'U' : 'F';
+            
+            const contentDiv = document.createElement('div');
+            contentDiv.className = 'content';
+            
+            if (type === 'system') {
+                contentDiv.innerHTML = isMarkdown ? marked.parse(content) : content;
+            } else {
+                contentDiv.innerText = content;
+            }
+            
+            msgDiv.appendChild(avatar);
+            msgDiv.appendChild(contentDiv);
+            chatContainer.appendChild(msgDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+            return contentDiv;
+        }
+
+        userInput.addEventListener('input', function() {
+            this.style.height = 'auto';
+            this.style.height = (this.scrollHeight) + 'px';
+            if (this.scrollHeight > 150) this.style.overflowY = 'scroll';
+            else this.style.overflowY = 'hidden';
+        });
+    </script>
+</body>
+</html>
